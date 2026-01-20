@@ -6,20 +6,22 @@
 
 ; RAM allocations
 
+; Actor draw data
+; [0] Frame change delay, [1] Sprite size X, [2] Sprite size Y, [3] Movement state,
+; [4] Current state frame index, [5] Sprite address LSB, [6] Sprite address MSB,
+; [7] Column index, [8] Row index, [9] X offset, [10] Y offset, [11 ... 15] Reserved
+	org 0xF500
+addrActorData:
+	db 0, 1, 0, 5, 7, 0, 0, 2, 2, LOW addrPCSprites, HIGH addrPCSprites, -1, -1, -1, -1, -1
+	ds 0xEF
+
 ; Actor draw list array
-; Memory allocated for the count byte plus a maximum of 85 entries, plus a byte of padding for 512 bytes total
 ;
-; 	Byte 0: Number of drawn actors (actor may consist of multiple sprites)
-; 		Bytes 0, 1: Actor address
-;		Byte 2: Frame index
-;		Byte 3: Column
-;		Byte 4: Row
-;		Byte 5: Horizontal offset (-7 .. 7)
-;		Byte 6: Vertical offset (-7 .. 7)
-;		Byte 7: Reserved
+; 	Byte 0: Number of drawn actors (actor may consist of multiple sprites)	(0xF5FF)
+; 		Byte 0: Actor data index
 	org 0xF600
 addrActorDrawQueue
-	ds 0x200
+	ds 0x201
 addrActorDrawQueue_end	; 0xF7FF
 
 	org 0xF800
@@ -68,33 +70,77 @@ setup:
 
 loopMain:
 	halt
-	call processAnimations
 	call drawActors
 	jr loopMain
 
-processAnimations:
+drawActors:
 	ld hl, addrActorDrawQueue
+	ld d, HIGH addrActorData
 	ld a, (hl)					; Draw instance count
-	inc hl
-__processAnimations_loop:
+	inc hl						; HL now points at 0xF600 and LSB can be used to store up to 32 actors
+__drawActors_loop:
 	ex af, af'					; Free up A register for the duration of a loop run
 
-	ld e, (hl)					; Get the address of the actor data
-	inc hl
-	ld d, (hl)
+	ld a, (hl)					; Get actor data offset
+	rla
+	rla
+	rla
+	rla							; Stride is 16 bytes in between actor data records
+	ld e, a
 
-	push hl						; Store pointer to the current draw queue position on the stack
-	ex de, hl
+	push hl						; store current actor draw queue address on top of the stack
+
+	ex de, hl					; HL now contains an address pointing exactly at a required actor data
+	ld a, (hl)					; Delay left until the next frame if available
+	jr nz, __drawActors_skip	; No need to redraw anything if frame change delay > 0
+
+	inc l						; HL now points at a sprite size pair
+	ld b, (hl)
+	inc l
+	ld c, (hl)					; BC contains sprite size (X, Y)
+	push bc						; Store BC on top of the stack as it will be used for stride for now
+	
+	; Need to calculate stride in here in the most optimal way
+
+__drawActors_calcSpriteStride:
 
 
-	pop hl
+	inc l
+	ld a, (hl)					; Get movement state
+
+	inc l
+	ld e, (hl)
+	inc l
+	ld d, (hl)					; DE now contains this actor's sprite data address
+
+	cp 0						; Idle
+	jr nz, __drawActors_isMoving
+	; Code for idling
+	jr __drawActors_getPos
+
+__drawActors_isMoving:
+	cp 1						; Moving
+	jr nz, __drawActors_isJumping
+
+	; The actor is moving, so determine the new sprite based on the current frame
+	inc e
+	ld a, (de)					; Get frame index, increase it and modulo by the total of 2 frames used for movement
+	inc a
+	and %00000001
+
+	jr __drawActors_getPos
+
+__drawActors_isJumping:
+	cp 2						; Jumping
+	jr nz, __drawActors_skip	; Error, provided number is outside of movement states
+
+__drawActors_getPos:
+
+__drawActors_skip:
 	ex af, af'
 	dec a
-	jr nz, __processAnimations_loop
+	jr nz, __drawActors_loop
 
-	ret
-
-drawActors:
 	ret
 
 ;
@@ -491,15 +537,6 @@ getAttribCellPtr:
 
 strHello:
 	db "Project ZX", 0
-
-; Actor data
-; [0] = Column, [1] = Row, [2] = X offset, [3] = Y offset, [4] = *Movement state (0 = idle, 1 = moving),
-; [5] = Animation delay frames left, [6] = Sprites address LSB, [7] = Sprites address MSB
-; * Offset into the frames data (must be multiplied by sprite instance size, e.g. 2x2 = 4, so by 4)
-addrActorData:
-	db 7, 12, 0, 0, 1, 0, LOW addrPCSprites, HIGH addrPCSprites
-
-strideActorData		equ 0x08
 
 ; Predefined animation sprite pointer change delays and how much of a delay is left
 ; [0] = Character idle, [1] = Character walking
