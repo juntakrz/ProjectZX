@@ -7,9 +7,10 @@
 ; RAM allocations
 
 ; Actor draw data
-; [0] Frame change delay, [1] Sprite size X, [2] Sprite size Y, [3] Movement state,
-; [4] Current state frame index, [5] Sprite address LSB, [6] Sprite address MSB,
-; [7] Column index, [8] Row index, [9] X offset, [10] Y offset, [11 ... 15] Reserved
+; [0] Sprite size X, Y, [1] Frame change delay, [2] Sprite address LSB,
+; [3] Sprite address MSB, [4] Sprite stride, [5] Movement state, [6] Movement state's frame index,
+; [7] Column index, [8] Row index, [9] X offset, [10] Y offset,
+; [11 ... 15] Reserved
 	org 0xF500
 addrActorData:
 	db 0, 1, 0, 5, 7, 0, 0, 2, 2, LOW addrPCSprites, HIGH addrPCSprites, -1, -1, -1, -1, -1
@@ -19,10 +20,18 @@ addrActorData:
 ;
 ; 	Byte 0: Number of drawn actors (actor may consist of multiple sprites)	(0xF5FF)
 ; 		Byte 0: Actor data index
-	org 0xF600
+;		Byte 1: Sprite size X
+;		Byte 2: Sprite size Y
+;		Byte 3: Sprite frame address LSB
+;		Byte 4: Sprite frame address MSB
+;		Byte 5: Column index
+;		Byte 6: Row index
+;		Byte 7: Sprite offsets (signed 4 bits per X, Y)
+
+	org 0xF5FF
 addrActorDrawQueue
-	ds 0x201
-addrActorDrawQueue_end	; 0xF7FF
+	ds 0x101
+addrActorDrawQueue_end	; 0xF6FF
 
 	org 0xF800
 addrFont
@@ -88,30 +97,23 @@ __drawActors_loop:
 	rla							; Stride is 16 bytes in between actor data records
 	ld e, a
 
-	push hl						; store current actor draw queue address on top of the stack
+	push hl						; store current actor draw queue address on top of the stack and free up HL
 
 	ex de, hl					; HL now contains an address pointing exactly at a required actor data
 	ld a, (hl)					; Delay left until the next frame if available
 	jr nz, __drawActors_skip	; No need to redraw anything if frame change delay > 0
 
-	inc l						; HL now points at a sprite size pair
-	ld b, (hl)
-	inc l
-	ld c, (hl)					; BC contains sprite size (X, Y)
-	push bc						; Store BC on top of the stack as it will be used for stride for now
-	
-	; Need to calculate stride in here in the most optimal way
-
-__drawActors_calcSpriteStride:
-
-
-	inc l
-	ld a, (hl)					; Get movement state
-
 	inc l
 	ld e, (hl)
 	inc l
 	ld d, (hl)					; DE now contains this actor's sprite data address
+
+	inc l						; HL now points at a sprite stride
+	xor b
+	ld c, (hl)
+
+	inc l
+	ld a, (hl)					; Get movement state
 
 	cp 0						; Idle
 	jr nz, __drawActors_isMoving
@@ -123,10 +125,17 @@ __drawActors_isMoving:
 	jr nz, __drawActors_isJumping
 
 	; The actor is moving, so determine the new sprite based on the current frame
-	inc e
-	ld a, (de)					; Get frame index, increase it and modulo by the total of 2 frames used for movement
+	inc l
+	ld a, (hl)					; Get frame index, increase it and modulo by the total of 2 frames used for movement
 	inc a
 	and %00000001
+	inc a
+
+	ex de, hl					; Move sprite address into HL for striding
+__drawActors_isMovingStride:
+	add hl, bc
+	dec a
+	jr nz, __drawActors_isMovingStride
 
 	jr __drawActors_getPos
 
